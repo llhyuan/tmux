@@ -17,9 +17,37 @@
 icon=$(printf '\357\203\263')
 state_dir="$HOME/.config/tmux/state"
 
+# True if a live `claude` process is rooted in one of session:window's panes.
+# claude-clear-alert.sh only sweeps a state file while Claude is alive to
+# receive a window-switch or prompt-submit; a Claude that *exits* (or a
+# resurrect restore that renumbers/repurposes the window) leaves an orphan file
+# that would otherwise light the bell forever. This lets the renderer self-heal.
+claude_alive_in() {
+  local sess=$1 win=$2 panepids pid p
+  panepids=$(tmux list-panes -t "${sess}:${win}" -F '#{pane_pid}' 2>/dev/null) || return 1
+  [ -n "$panepids" ] || return 1
+  for pid in $(pgrep -f claude 2>/dev/null); do
+    p=$pid
+    while [ "${p:-0}" -gt 1 ] 2>/dev/null; do
+      case " $panepids " in *" $p "*) return 0 ;; esac
+      p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')
+      [ -z "$p" ] && break
+    done
+  done
+  return 1
+}
+
 tmux list-sessions -F '#{session_name}' 2>/dev/null | while IFS= read -r s; do
   safe=$(printf '%s' "$s" | tr -c 'A-Za-z0-9._-' '_')
-  # Check if any per-window alert file exists for this session.
+  # Pass 1 — self-heal: evict every alert file whose window no longer hosts a
+  # live Claude. A dedicated pass (not folded into the render loop below) so
+  # the render loop's early `break` on the first `perm` can't skip an orphan.
+  for f in "$state_dir/claude-alert-${safe}"-*; do
+    [ -f "$f" ] || continue
+    window=${f##*-}
+    claude_alive_in "$s" "$window" || rm -f "$f" 2>/dev/null
+  done
+  # Pass 2 — render: pick the highest-priority surviving alert for this session.
   urgent=
   for f in "$state_dir/claude-alert-${safe}"-*; do
     [ -f "$f" ] || continue
