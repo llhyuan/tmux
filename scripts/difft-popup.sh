@@ -40,11 +40,25 @@ diff_file() {
   fi
 }
 
-# Absolute path of the file shown in nvim, if the pane under this popup runs
-# nvim. Asks nvim over its RPC socket ($TMPDIR/nvim.$USER/*/nvim.<pid>.0);
-# falls back to the alternate file when a sidebar (neo-tree etc.) has focus.
+# Absolute path of the file shown in this session's nvim. Asks nvim over its
+# RPC socket; falls back to the alternate file when a sidebar (neo-tree etc.)
+# has focus.
+#   1. the session socket /tmp/nvim-tmux-$USER/<session>.sock (set up by
+#      ~/.config/nvim/lua/custom/tmux_socket.lua). Works even when the popup
+#      is opened over another window, e.g. while reviewing Claude's changes.
+#   2. otherwise, an nvim in the pane under the popup, via its default socket
+#      ($TMPDIR/nvim.$USER/*/nvim.<pid>.0).
 nvim_current_file() {
-  local cmd pid p s sock pids
+  local cmd pid p s sock pids session
+  session=$(tmux display -p '#S' 2>/dev/null)
+  s="/tmp/nvim-tmux-$USER/$(printf '%s' "$session" | tr -c 'A-Za-z0-9._-' '_').sock"
+  # Only a socket we own, in a real 0700 dir we own (/tmp is shared; see
+  # own_socket in nvim-open.sh).
+  if [ -n "$session" ] && [ -d "${s%/*}" ] && [ ! -L "${s%/*}" ] && [ -O "${s%/*}" ] &&
+    [ "$(stat -f %Lp "${s%/*}")" = 700 ] && [ -S "$s" ] && [ ! -L "$s" ] && [ -O "$s" ]; then
+    nvim --headless --server "$s" --remote-expr \
+      'filereadable(expand("%:p")) ? expand("%:p") : expand("#:p")' </dev/null 2>/dev/null && return
+  fi
   read -r cmd pid < <(tmux display -p '#{pane_current_command} #{pane_pid}' 2>/dev/null)
   [ "$cmd" = nvim ] || return
   # The pane's process may be a shell or nvim itself; nvim's RPC server is a
