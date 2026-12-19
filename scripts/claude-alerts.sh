@@ -4,10 +4,11 @@
 #
 # Background colour reflects the *nature* of the notification, which
 # claude-notify.sh records in ~/.config/tmux/state/claude-alert-<session>:
-#   perm  needs your permission   -> red    bg=#fb4934  (blocking)
-#   wait  waiting for your input  -> yellow bg=#fabd2f  (your turn)
-#   info  everything else         -> aqua   bg=#83a598  (informational)
-# An alert with no state file falls back to yellow. State files for sessions
+#   perm  needs your permission   -> @thm_urgent  (blocking)
+#   wait  waiting for your input  -> @thm_warn    (your turn)
+#   info  everything else         -> @thm_info    (informational)
+# Colours come from the palette in themes/*.conf (sourced by tmux.conf).
+# An alert with no state file falls back to @thm_warn. State files for sessions
 # that are no longer alerting are swept so a stale colour can't haunt the bar.
 #
 # Icon = Nerd Font nf-fa-bell (U+F0F3). To change it, swap the octal UTF-8
@@ -16,6 +17,7 @@
 #   U+F0A2  bell (outline)     \357\202\242
 icon=$(printf '\357\203\263')
 state_dir="$HOME/.config/tmux/state"
+read -r c_bg c_urgent c_warn c_info <<<"$(tmux display -p '#{@thm_bg} #{@thm_urgent} #{@thm_warn} #{@thm_info}' 2>/dev/null)"
 
 # True if a live `claude` process is rooted in one of session:window's panes.
 # claude-clear-alert.sh only sweeps a state file while Claude is alive to
@@ -60,9 +62,9 @@ tmux list-sessions -F '#{session_name}' 2>/dev/null | while IFS= read -r s; do
   done
   [ -z "$urgent" ] && continue
   case "$urgent" in
-    perm) bg='#fb4934' ;;   # red    - needs permission
-    info) bg='#83a598' ;;   # aqua   - informational
-    *)    bg='#fabd2f' ;;   # yellow - waiting / unknown
+    perm) bg=$c_urgent ;;   # needs permission
+    info) bg=$c_info ;;     # informational
+    *)    bg=$c_warn ;;     # waiting / unknown
   esac
-  printf ' #[fg=#282828,bg=%s,bold]  %s %s  #[default]' "$bg" "$icon" "$s"
+  printf ' #[fg=%s,bg=%s,bold]  %s %s  #[default]' "$c_bg" "$bg" "$icon" "$s"
 done
