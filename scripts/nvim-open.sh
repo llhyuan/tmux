@@ -5,15 +5,34 @@
 # "This session's nvim" is the one listening on
 #   /tmp/nvim-tmux-$USER/<session>.sock
 # which ~/.config/nvim/lua/custom/tmux_socket.lua sets up. If there is no such
-# nvim (or we're not in tmux) it runs nvim in the foreground instead, so
-# callers like lazygit (os.edit, editInTerminal: true) always get an editor.
+# nvim (or we're not in tmux) it starts one instead: in this terminal if there
+# is one, otherwise in a new tmux window. lazygit runs this without a terminal
+# (os.edit, editInTerminal: false) so it never suspends or asks "Press enter to
+# return to lazygit"; the new window's nvim then becomes the session's nvim.
 #
 # Uses :drop, so a file already open in a window gets focus instead of being
 # opened twice, and unsaved changes in the current buffer never block it.
+#
+# Without LINE the cursor goes to the file's first change against HEAD
+# (staged or unstaged), centred; with no changes it stays where it was.
 
 set -u
 file=${1:?usage: nvim-open.sh FILE [LINE]}
 line=${2:-}
+
+# Absolute path: the remote nvim's cwd may differ from ours.
+case "$file" in
+  /*) abs=$file ;;
+  *)  abs="$PWD/$file" ;;
+esac
+
+# First changed line in the working copy vs HEAD: the new-side start of the
+# first hunk header "@@ -a,b +N,c @@". A pure deletion at the top gives 0.
+if [ -z "$line" ]; then
+  line=$(git -C "${abs%/*}" diff --no-ext-diff --no-color -U0 HEAD -- "$abs" 2>/dev/null |
+    sed -nE 's/^@@ -[0-9,]+ \+([0-9]+).*/\1/p' | head -1)
+  [ "$line" = 0 ] && line=1
+fi
 
 # True if $1 is a socket we own, in a real 0700 directory we own (neither one
 # a symlink). /tmp is shared, so this keeps another account's planted folder
@@ -25,7 +44,13 @@ own_socket() {
 }
 
 foreground() {
-  if [ -n "$line" ]; then exec nvim "+$line" "$file"; else exec nvim "$file"; fi
+  local args=("$file")
+  [ -n "$line" ] && args=("+$line" "$file")
+  if [ -t 0 ] && [ -t 1 ]; then exec nvim "${args[@]}"; fi
+  # Several arguments: tmux runs nvim directly, no shell, so paths need no quoting.
+  if [ -n "${TMUX:-}" ]; then exec tmux new-window -c "$PWD" nvim "${args[@]}"; fi
+  echo "nvim-open.sh: no nvim to open $file in (no terminal, not in tmux)" >&2
+  exit 1
 }
 
 [ -n "${TMUX:-}" ] || foreground
@@ -39,20 +64,15 @@ fi
 sock="/tmp/nvim-tmux-$USER/$(printf '%s' "$session" | tr -c 'A-Za-z0-9._-' '_').sock"
 own_socket "$sock" || foreground
 
-# Absolute path: the remote nvim's cwd may differ from ours.
-case "$file" in
-  /*) abs=$file ;;
-  *)  abs="$PWD/$file" ;;
-esac
 esc=${abs//\'/\'\'} # single quotes double up inside a Vim '...' string
 jump=""
-case "$line" in ''|*[!0-9]*) ;; *) jump="+$line " ;; esac
+case "$line" in ''|*[!0-9]*) ;; *) jump=", 'call cursor($line, 1)', 'normal! zz'" ;; esac
 
-# Run :drop, then return that nvim's own $TMUX_PANE (item [1]) so we can focus
-# it. silent! keeps an error inside nvim from failing the call, which would
+# Run :drop (and the jump), then return that nvim's own $TMUX_PANE (item [1])
+# so we can focus it. silent! keeps an error inside nvim from failing the call, which would
 # otherwise fall through to a second, foreground nvim.
 pane=$(nvim --server "$sock" --remote-expr \
-  "[execute('silent! drop $jump' . fnameescape('$esc')), \$TMUX_PANE][1]" \
+  "[execute(['silent! drop ' . fnameescape('$esc')$jump]), \$TMUX_PANE][1]" \
   </dev/null 2>/dev/null) || foreground
 [ -n "$pane" ] || foreground
 
