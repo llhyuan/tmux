@@ -4,6 +4,12 @@
 # Bound to prefix + G in tmux.conf as a full-screen popup. Opened over an nvim
 # pane, it preselects the file nvim is showing (or notes that it is unchanged).
 #
+# lazygit's <c-v> opens it too (~/.config/lazygit/config.yml), passing through
+# display-popup -e:
+#   DIFFT_SELECT           file to preselect, relative to the repo root
+#   DIFFT_FROM, DIFFT_TO   oldest and newest commit: review those commits
+#                          (DIFFT_FROM^..DIFFT_TO) instead of the worktree
+#
 # Picker keys:
 #   type         fuzzy-filter file names
 #   up/down      move between files (preview follows)
@@ -26,14 +32,24 @@ term_width() {
 }
 
 # "XY path" lines for every changed file. Renames show the new path.
+# -z keeps paths unquoted (plain output wraps names with spaces in "...");
+# with -z a rename's old path follows as its own entry, which is skipped.
 list_files() {
-  git status --porcelain=v1 -uall | sed -E 's/^(..) (.* -> )?/\1 /'
+  if [ -n "${DIFFT_TARGET:-}" ]; then
+    git diff --name-status --no-renames -z "$DIFFT_BASE" "$DIFFT_TARGET" |
+      tr '\0' '\n' | awk 'NR % 2 { st = $0; next } { printf "%-2s %s\n", st, $0 }'
+  else
+    git status --porcelain=v1 -z -uall |
+      tr '\0' '\n' | awk 'skip { skip = 0; next } { print } /^([RC]|.[RC])/ { skip = 1 }'
+  fi
 }
 
 # Difftastic output for one file. $1 = two-char status, $2 = path.
 diff_file() {
   export DFT_COLOR=always
-  if [ "$1" = "??" ]; then
+  if [ -n "${DIFFT_TARGET:-}" ]; then
+    git -c diff.external=difft diff --ext-diff "$DIFFT_BASE" "$DIFFT_TARGET" -- "$2"
+  elif [ "$1" = "??" ]; then
     difft /dev/null "$2"
   else
     git -c diff.external=difft diff --ext-diff HEAD -- "$2"
@@ -105,25 +121,49 @@ top=$(git rev-parse --show-toplevel)
 cd "$top" || exit 1   # git status --porcelain paths are relative to the root
 repo=$(basename "$top")
 branch=$(git branch --show-current 2>/dev/null)
+header="$repo · ${branch:-detached}"
+
+# Commit mode (from lazygit): diff DIFFT_FROM's parent .. DIFFT_TO. Exported so
+# fzf's --preview/--open/--list calls back into this script see it too.
+if [ -n "${DIFFT_TO:-}" ]; then
+  DIFFT_FROM=${DIFFT_FROM:-$DIFFT_TO}
+  DIFFT_TARGET=$DIFFT_TO
+  # The root commit has no parent: compare it with the empty tree.
+  DIFFT_BASE=$(git rev-parse -q --verify "$DIFFT_FROM^" 2>/dev/null) ||
+    DIFFT_BASE=$(git hash-object -t tree /dev/null)
+  export DIFFT_BASE DIFFT_TARGET
+  if [ "$DIFFT_FROM" = "$DIFFT_TO" ]; then
+    header="$repo · $(git log -1 --format='%h %s' "$DIFFT_TO")"
+  else
+    header="$repo · $(git rev-parse --short "$DIFFT_FROM")..$(git rev-parse --short "$DIFFT_TO")"
+  fi
+fi
 
 if [ -z "$(list_files)" ]; then
   pause "No changes in $repo"
   exit 0
 fi
 
-# If the popup was opened over an nvim pane, preselect the file nvim is showing.
-header="$repo · ${branch:-detached}"
+# Preselect the file lazygit passed, or else (worktree mode) the file this
+# session's nvim is showing. A folder from lazygit's tree view matches nothing,
+# which just starts at the top.
 start_pos=()
-nvim_file=$(nvim_current_file)
-if [ -n "$nvim_file" ]; then
-  rel=${nvim_file#"$top"/}
-  if [ "$rel" != "$nvim_file" ]; then
-    n=$(list_files | awk -v f="$rel" '{ p = substr($0, 4) } p == f { print NR; exit }')
-    if [ -n "$n" ]; then
-      start_pos=(--bind="load:pos($n)")
-    else
-      header+=$'\n'"nvim: $(basename "$rel") has no changes"
-    fi
+want="" note=""
+if [ -n "${DIFFT_SELECT:-}" ]; then
+  want=${DIFFT_SELECT%/}
+elif [ -z "${DIFFT_TARGET:-}" ]; then
+  nvim_file=$(nvim_current_file)
+  if [ -n "$nvim_file" ] && [ "${nvim_file#"$top"/}" != "$nvim_file" ]; then
+    want=${nvim_file#"$top"/}
+    note="nvim: $(basename "$want") has no changes"
+  fi
+fi
+if [ -n "$want" ]; then
+  n=$(list_files | awk -v f="$want" '{ p = substr($0, 4) } p == f { print NR; exit }')
+  if [ -n "$n" ]; then
+    start_pos=(--bind="load:pos($n)")
+  elif [ -n "$note" ]; then
+    header+=$'\n'"$note"
   fi
 fi
 
