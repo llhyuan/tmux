@@ -71,10 +71,29 @@ case "$line" in ''|*[!0-9]*) ;; *) jump=", 'call cursor($line, 1)', 'normal! zz'
 # Run :drop (and the jump), then return that nvim's own $TMUX_PANE (item [1])
 # so we can focus it. silent! keeps an error inside nvim from failing the call, which would
 # otherwise fall through to a second, foreground nvim.
-pane=$(nvim --server "$sock" --remote-expr \
+#
+# The call is capped at $timeout seconds. --remote-expr waits as long as the
+# remote nvim can't answer: a "-- More --" prompt (no limit), a running :!cmd,
+# a sync LSP request, or a suspended (Ctrl-Z) nvim. lazygit runs this script
+# on its UI thread, so lazygit froze for that whole time. perl's alarm survives
+# exec and kills the client with SIGALRM (exit 142); macOS has no `timeout`.
+timeout=2
+pane=$(perl -e 'alarm shift; exec @ARGV' "$timeout" nvim --server "$sock" --remote-expr \
   "[execute(['silent! drop ' . fnameescape('$esc')$jump]), \$TMUX_PANE][1]" \
-  </dev/null 2>/dev/null) || foreground
-[ -n "$pane" ] || foreground
+  </dev/null 2>/dev/null)
+rc=$?
+if [ "$rc" = 142 ]; then
+  # Busy, not gone: don't start a second nvim on the same file. Jump to the
+  # session's nvim so whatever is holding it (usually -- More --) is in view.
+  busy=$(tmux list-panes -s -t "$session" -F '#{pane_id} #{pane_current_command}' 2>/dev/null |
+    awk '$2 == "nvim" { print $1; exit }')
+  if [ -n "$busy" ]; then
+    tmux select-window -t "$busy" \; select-pane -t "$busy" 2>/dev/null
+  fi
+  tmux display-message -d 4000 "nvim-open: nvim is busy (a -- More -- prompt?), so ${file##*/} wasn't opened" 2>/dev/null
+  exit 0
+fi
+[ "$rc" = 0 ] && [ -n "$pane" ] || foreground
 
 tmux select-window -t "$pane" \; select-pane -t "$pane" 2>/dev/null
 exit 0
